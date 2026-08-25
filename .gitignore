@@ -1,0 +1,16 @@
+# Real usage data — not something to publish raw. Run scripts/summarize-log.mjs
+# for the aggregated, publishable numbers instead.
+metrics/*.jsonl
+
+# Default output dir for render-agent-config.mjs (per-dispatch rendered configs/logs).
+opencode-delegate-run/
+
+# Live/local opencode state — environment-specific, not portable skill content.
+.opencode/
+opencode.json
+opencode.jsonc
+
+# NOTE: never gitignore a directory by giving it a dot-prefixed name and expecting
+# opencode to still be able to write to it — its glob permission matcher does not
+# reliably match dot-prefixed segments (proven in production). Keep any directory
+# this skill needs write-access to (e.g. a handoff dir) without a leading dot.
