@@ -1,0 +1,14 @@
+{
+  "name": "opencode-delegate",
+  "version": "1.0.0",
+  "description": "Delegate mechanical tasks to the opencode CLI to save your primary model tokens.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PedroLucasSinuso/opencode-delegate"
+  },
+  "scripts": {
+    "test": "node --check scripts/cleanup-run.mjs && node --check scripts/log-dispatch.mjs && node --check scripts/render-agent-config.mjs && node --check scripts/select-model.mjs && node --check scripts/summarize-log.mjs"
+  }
+}
