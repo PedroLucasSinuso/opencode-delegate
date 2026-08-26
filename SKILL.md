@@ -45,21 +45,40 @@ node scripts/render-agent-config.mjs --allow "<glob1,glob2,...>" [--agent-name d
 - Rejects any `--allow` entry with a dot-prefixed path segment (e.g. `.runs/**`) **before** writing anything. This hardens a real bug: opencode's glob permission matcher silently failed to match a dot-prefixed directory in production, denying writes that should have been allowed. Use `doc-runs/**`, not `.doc-runs/**`.
 - Prints the rendered config's path to stdout — capture it for `OPENCODE_CONFIG=` in Step 3.
 
-## Step 3 — Dispatch
+## Step 3 — Dispatch (fast-abort-detect, don't blind-wait)
+
+`opencode run` can hang indefinitely **before it ever creates a session** — before reading a single file or calling the model. This is a real, reproduced-in-production failure mode: the internal `opencode.log` shows a `created id=...` event for a session firing within ~4s of `init` on every *successful* dispatch, and never at all when this hang happens (confirmed across a same-size task that failed 3 times in a row, then passed on the 4th attempt with no config change — the hang is transient, not deterministic; task size, `--model`/`--variant`, and process "warmth" were all tested and ruled out as the trigger). Since success is always signaled within seconds, **don't wait a full 10-15min timeout to find out you're in the doomed branch** — detect session creation early and abort+retry instead:
 
 ```bash
 OPENCODE_CONFIG=<path from step 2> \
-timeout 900 opencode run --auto --agent <agent-name> --model "<model from step 1>" --variant "<variant from step 1>" --title "<prefix>-<task-slug>" \
+opencode run --auto --agent <agent-name> --model "<model from step 1>" --variant "<variant from step 1>" --title "<prefix>-<task-slug>" \
   "<fully-resolved task message>" \
-  > <run-dir>/<task-slug>.log 2>&1
+  > <run-dir>/<task-slug>.log 2>&1 &
+DISPATCH_PID=$!
+
+created=0
+for i in 1 2 3 4 5 6; do
+  sleep 2
+  opencode session list 2>/dev/null | grep -q "<prefix>-<task-slug>" && { created=1; break; }
+done
+
+if [ "$created" = "1" ]; then
+  wait "$DISPATCH_PID"   # let it run to real completion, up to your own outer `timeout` if you add one
+else
+  # Doomed branch: kill it now instead of waiting out a 15min timeout, then retry (once or twice) from the top of this step.
+  kill "$DISPATCH_PID" 2>/dev/null
+fi
 ```
 
+- **Poll for ~10-12s (5-6 tries at 2s), not less.** Every observed successful dispatch registered within 3-4s; 10-12s gives margin without meaningfully eating into your time budget.
+- **On no-detection, kill precisely — never `taskkill` all `opencode.exe` by image name.** That kills every opencode process on the machine, including a human's own concurrent interactive session (happened twice this project: once to an orphaned process, once to a live manual test session). Track *this* dispatch's own PID (`$!`) and, if you also need to clean up a spawned native `opencode.exe` child, diff the PID list before/after launch and kill only what's new — never a blanket image-name kill.
+- **On no-detection, retry from the top of this step once or twice, then fall back** (Step 4's policy) — don't retry indefinitely, and don't fall through to the old blind-`timeout 900` pattern as your only line of defense; that's what burns 10-15min discovering what fast-abort-detect tells you in 12s.
 - **Pass `--model`/`--variant` explicitly, using the exact values `select-model.mjs` (Step 1) printed.** Fixed a real bug: Step 1 picks a model, but nothing in the rendered agent config (Step 2) or an earlier version of this dispatch command actually applied it — `opencode run --agent <name>` silently fell back to opencode's own default model, ignoring the selection entirely. Confirmed in production: `select-model.mjs` picked `muse-spark-1.2-contributor-free`, the dispatch ran as `big-pickle` instead. `-m`/`--model` and `--variant` are real `opencode run` flags (`opencode run --help`) — always pass them on the command line, don't rely on the agent config to carry the model.
 - **The task message must have every placeholder/path already resolved by you.** Never let the delegate derive a filename, module name, or path on its own — that's a documented source of drift.
 - **The delegate's system prompt (from `templates/worker-prompt.template.md`, filled by Step 2) must end with writing a handoff file** — see Step 4.
-- **`--title`** so a human can find and watch the live session (`opencode session list`, then `opencode attach`/`-s`) — don't skip it.
+- **`--title`** so a human can find and watch the live session (`opencode session list`, then `opencode attach`/`-s`) — and so fast-abort-detect above has something to grep for. Don't skip it.
 - **Never add `--share`** — that publishes the session to a public opencode.ai link.
-- **ALWAYS run this Bash call with `run_in_background: true`.** Real incident: the Bash tool's own ceiling (~10min) is shorter than real observed opencode task duration (10-15+ min) — a foreground call gets killed by the Bash tool ceiling *before* the internal `timeout 900` fires, leaving an orphaned `opencode` process and a truncated log. This happened twice before the fix. After backgrounding, wait via a scheduled wakeup or the task-completion notification your harness provides — never rely on the internal `timeout` alone to know when it's done.
+- **ALWAYS run the dispatch itself with `run_in_background: true`** (the whole fast-abort-detect block, not just the inner `opencode run`). Real incident: the Bash tool's own ceiling (~10min) is shorter than real observed opencode task duration (10-15+ min) — a foreground call gets killed by the Bash tool ceiling *before* an internal `timeout` fires, leaving an orphaned `opencode` process and a truncated log. This happened twice before the fix. After backgrounding, wait via a scheduled wakeup or the task-completion notification your harness provides.
 - Run `opencode run --help` / `opencode models --help` if you need the exact current flag set — don't assume this doc is exhaustive, opencode's CLI can add flags.
 
 ## Step 4 — Verify (never trust the handoff alone)
@@ -71,13 +90,12 @@ Handoff fields: `status` (`ok|partial|failed`), `files_written` (path — `new`|
 After every dispatch — success, failure, or timeout — cross-check `files_written` against a read-only check appropriate to the context: in a git repo, `git status --short` + `git diff --stat`; outside one, an equivalent (directory listing / mtimes). A mismatch — something claimed but unchanged, or changed but not claimed — is the error signal the happy path doesn't catch. Surface it, don't silently trust either side.
 
 **Timeout/failure policy:**
-- Exit code 124 (or the `timeout` firing) is **inconclusive**, never "done."
-- Nothing touched (per the diff check) → fall back to doing the task yourself. **No retry on opencode** — each retry costs 10-15min wall time, worse than falling back immediately.
-- Something touched → treat as partial, surface to the human, don't auto-retry (avoids duplicating partial work).
+- No session detected within the fast-abort-detect window (Step 3) → **retry once or twice from the top of Step 3**, then fall back to doing the task yourself. This is the common case for the "hangs before session creation" failure mode — cheap to retry (12s to find out, not 10-15min), so a couple of retries here are worth it, unlike below.
+- Session detected but the outer wait/timeout still fires (`exit 124` or equivalent) once it's actually running → **inconclusive**, never "done." Cross-check `files_written` in the handoff against a read-only diff (`git status --short` + `git diff --stat` in a git repo). Nothing touched → fall back, **no retry** (each retry here costs the full 10-15min task duration, worse than falling back immediately). Something touched → partial, surface to the human, don't auto-retry (avoids duplicating partial work).
 - Handoff missing + clean diff → same as "nothing touched," fall back.
 - Handoff missing + dirty diff → `tail` the log before deciding anything.
-- **After any timeout, check for a leftover `opencode.exe` process** (or platform equivalent) — `timeout` firing doesn't reliably kill the whole process tree on Windows/Git Bash, and the orphan can outlive the dispatch by many minutes. Kill it if found, but know it may not be isolated to just this dispatch (see README's Known limitations).
-- **A full-timeout dispatch with a completely empty log** (not just short — zero bytes, no session ever registered) is a signal to check whether the target directory is one opencode has actually operated in before, not just assume the task was too slow — see README's `external_directory` limitation.
+- **After any hard kill (fast-abort or outer timeout), verify you didn't just kill more than your own dispatch.** Never `taskkill`/`kill` by image name (`opencode.exe`) — track and kill only the specific PID(s) that are new since your dispatch started. A blanket image-name kill has twice taken down a human's own concurrent interactive opencode session in this project.
+- **A completely empty log (zero bytes, no session ever registered) has more than one possible cause** — the `external_directory` permission limitation below is one; a pre-session-creation hang (see Step 3) is another, confirmed separately (ruled out task size, `--model`/`--variant`, and process warmth as triggers; a stale git lock under opencode's own snapshot dir explained one specific occurrence but not the general pattern). Don't assume either cause without checking — fast-abort-detect (Step 3) sidesteps needing to diagnose which one you hit, since the fix (retry) is the same either way.
 
 ## Step 5 — Log it (not optional)
 
