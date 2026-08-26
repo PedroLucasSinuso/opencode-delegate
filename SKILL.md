@@ -75,6 +75,8 @@ After every dispatch — success, failure, or timeout — cross-check `files_wri
 - Something touched → treat as partial, surface to the human, don't auto-retry (avoids duplicating partial work).
 - Handoff missing + clean diff → same as "nothing touched," fall back.
 - Handoff missing + dirty diff → `tail` the log before deciding anything.
+- **After any timeout, check for a leftover `opencode.exe` process** (or platform equivalent) — `timeout` firing doesn't reliably kill the whole process tree on Windows/Git Bash, and the orphan can outlive the dispatch by many minutes. Kill it if found, but know it may not be isolated to just this dispatch (see README's Known limitations).
+- **A full-timeout dispatch with a completely empty log** (not just short — zero bytes, no session ever registered) is a signal to check whether the target directory is one opencode has actually operated in before, not just assume the task was too slow — see README's `external_directory` limitation.
 
 ## Step 5 — Log it (not optional)
 
