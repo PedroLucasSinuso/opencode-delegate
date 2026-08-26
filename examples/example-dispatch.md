@@ -68,3 +68,11 @@ node scripts/log-dispatch.mjs \
 ```bash
 node scripts/summarize-log.mjs
 ```
+
+## Step 6 — clean up
+
+```bash
+node scripts/cleanup-run.mjs --dir opencode-delegate-run
+```
+
+`docs/api-quickstart.md` stays (that's the actual output); the rendered config, log, and handoff under `opencode-delegate-run/` are gone — nothing left for a stray `git add .` to pick up.

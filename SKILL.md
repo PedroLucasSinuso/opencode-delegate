@@ -92,9 +92,19 @@ To see aggregate numbers (dispatch count, success/fallback rate, total wall time
 node scripts/summarize-log.mjs
 ```
 
+## Step 6 — Clean up the run directory
+
+```bash
+node scripts/cleanup-run.mjs --dir <run-dir> [--keep-log]
+```
+
+Nothing in the run directory (rendered config, `.log`, handoff) needs to survive past this dispatch — what mattered was already captured in `metrics/dispatch-log.jsonl` in Step 5. **Do this every time**, not just on success: leaving it around inside the target project's working tree is how it ends up caught by a careless `git add .` (this was flagged as a real problem before this step existed — the run dir is *inside* whatever project you're delegating for, not somewhere separate). Pass `--keep-log` if you want to keep the raw `.log` around for debugging a failure — it gets copied out to `<run-dir>.kept-logs/` first.
+
+If you skip this step for some reason (e.g. a failed dispatch you want to leave for manual inspection), tell the human it's sitting there — don't just leave it silently. As defense-in-depth, it's also worth suggesting the calling project add its run-dir name (e.g. `opencode-delegate-run/`) to its own `.gitignore` — this skill's own `.gitignore` only protects itself, not projects that use it.
+
 ## Files in this skill
 
 - `templates/agent-config.template.json`, `templates/worker-prompt.template.md` — filled by `render-agent-config.mjs`, not meant to be hand-edited per dispatch.
-- `scripts/select-model.mjs`, `render-agent-config.mjs`, `log-dispatch.mjs`, `summarize-log.mjs` — see steps above.
+- `scripts/select-model.mjs`, `render-agent-config.mjs`, `log-dispatch.mjs`, `summarize-log.mjs`, `cleanup-run.mjs` — see steps above.
 - `examples/example-dispatch.md`, `examples/example-handoff.md` — a worked reference, generic (not tied to any project).
 - `metrics/dispatch-log.jsonl` — gitignored, your accumulated usage log.

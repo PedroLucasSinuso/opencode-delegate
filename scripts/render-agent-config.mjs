@@ -58,7 +58,22 @@ for (const glob of allowGlobs) {
 }
 
 const agentName = args['agent-name'] && args['agent-name'] !== true ? args['agent-name'] : 'delegate-worker';
-const handoffDir = args['handoff-dir'] && args['handoff-dir'] !== true ? args['handoff-dir'] : allowGlobs[allowGlobs.length - 1];
+
+let handoffDir = args['handoff-dir'] && args['handoff-dir'] !== true ? args['handoff-dir'] : null;
+if (!handoffDir) {
+  // Only safe to infer from the last --allow entry if it actually looks like a
+  // directory (trailing "/" or "/**") — inferring from a literal filename (e.g.
+  // "--allow quickstart.md") silently produced a broken path like "quickstart.md/handoff.md".
+  const lastAllow = allowGlobs[allowGlobs.length - 1];
+  if (/\/(\*\*)?$/.test(lastAllow)) {
+    handoffDir = lastAllow.replace(/\/\*\*$|\/$/, '');
+  } else {
+    fail(
+      `--handoff-dir not given and the last --allow entry ("${lastAllow}") doesn't look like a ` +
+        `directory (no trailing "/" or "/**") — pass --handoff-dir explicitly so the handoff path is unambiguous.`
+    );
+  }
+}
 const handoffPath = `${handoffDir.replace(/\/\*\*$|\/$/, '')}/handoff.md`;
 const description =
   args.description && args.description !== true
@@ -69,7 +84,12 @@ const orphansRequirement = args['handoff-requires-orphans']
   ? 'required — list anything from a prior run that this task made stale or unused'
   : '"none" unless genuinely applicable to this task';
 
-const allowedPathsDescription = allowGlobs.join(', ');
+// The handoff dir always gets write access below, even if --allow didn't cover it
+// (otherwise the delegate can't write the one file this whole contract depends on)
+// — computed once here and reused both for the prompt text and the actual permission grant.
+const handoffGlob = `${handoffDir}/**`;
+const permissionGlobs = allowGlobs.includes(handoffGlob) ? allowGlobs : [...allowGlobs, handoffGlob];
+const allowedPathsDescription = permissionGlobs.join(', ');
 
 // --- fill worker prompt template ---
 const promptTemplatePath = join(SKILL_ROOT, 'templates', 'worker-prompt.template.md');
@@ -79,6 +99,7 @@ workerPrompt = workerPrompt
   .replaceAll('{{HANDOFF_PATH}}', handoffPath)
   .replaceAll('{{TASK_TYPE_HINT}}', taskTypeHint)
   .replaceAll('{{ORPHANS_REQUIREMENT}}', orphansRequirement)
+  .replace(/\n{3,}/g, '\n\n') // collapse blank lines left behind when TASK_TYPE_HINT is empty
   .trim();
 
 // --- fill agent config template (parsed as JSON, not string-substituted, to avoid escaping bugs) ---
@@ -91,7 +112,7 @@ const agentDef = config.agent[agentName];
 agentDef.description = description;
 agentDef.prompt = workerPrompt;
 
-for (const glob of allowGlobs) {
+for (const glob of permissionGlobs) {
   config.permission.edit[glob] = 'allow';
   config.permission.write[glob] = 'allow';
 }
