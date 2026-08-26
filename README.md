@@ -50,15 +50,44 @@ See `SKILL.md` for the full step-by-step and the exact commands. See `examples/e
 
 ## Results
 
-This section is intentionally not pre-filled with numbers from the project this was extracted from — those were specific to that project's tasks and would misrepresent what *you'll* see. Once you've run a few dispatches:
+Run your own numbers once you've used the skill a few times:
 
 ```bash
 node scripts/summarize-log.mjs
 ```
 
-...will print your own dispatch count, success/fallback rate, total wall time, and total cost (should read `$0.00` if you kept the free-tier-only filter on). That's the honest, reproducible version of a "how much did this save" claim — generated from your own accumulated `metrics/dispatch-log.jsonl`, not asserted.
+...prints your own dispatch count, success/fallback rate, total wall time, and total cost (should read `$0.00` if you kept the free-tier-only filter on). That's the honest, reproducible version of a "how much did this save" claim — generated from your own accumulated `metrics/dispatch-log.jsonl`, not asserted. Numbers below are one real day's worth from the production Laravel/Vue app this skill was extracted from, kept here as one honest, reproducible data point — not a promise of what you'll see.
 
-One data point from the source project, reported with its actual caveat: switching a comparable dispatch from `--variant high` to `--variant low` cut wall time from ~10-15min to ~5-6min with no observed quality loss — noted there as *indicative, not proven* (small sample). Worth watching for in your own `summarize-log.mjs` output rather than assuming it'll hold.
+### One day, 14 dispatches
+
+| Metric | Value |
+|---|---|
+| Total dispatches | 14 |
+| Success rate | 10/14 (71%) |
+| Fell back to primary model (no retry) | 0/14 |
+| Total wall time | 34m55s |
+| Total cost | $0.00 |
+
+The 4 failures are one story, not four unrelated ones — see "The session-creation hang" below. `--variant high` → `low` is the one data point repeated from before: cut wall time ~10-15min → ~5-6min on a comparable dispatch with no observed quality loss, still *indicative, not proven* (small sample, one project).
+
+### A/B: same task, dispatched to both a Claude Code subagent and this skill
+
+Four rounds, same task fired at both in parallel, no shared context between them:
+
+| Round | Task | Claude subagent | opencode (this skill) |
+|---|---|---|---|
+| 1 | Extract a public-method reference table from 1 source file | 37s / 41K tokens | 36s / $0 |
+| 2 | Same, 3 files (~800 lines) | 51s / 60K tokens | 128s / $0 (this run is what surfaced a real bug — see below) |
+| 3 | Same, 6 files (~1,400 lines) | 103s / 78K tokens | 3 failed attempts, then 178s / $0 once the fix below was applied |
+| 4 | Code review of a real, small (~20-line) in-flight diff | 154s / 72K tokens | 69s / $0 |
+
+Round 1-3 output quality was close to interchangeable — same methods found, same callers traced, same key non-obvious finding (an unused public method) independently caught by both sides. Round 4 (code review) is the more interesting comparison: **both sides converged on the same two real findings** (a business-logic risk in how an approver gets resolved, and an overly-broad breaking change in a shared error-interceptor) — but opencode's report also included a "must-fix" item (a Spatie `hasRole()` array-argument concern) that turned out to be wrong once checked against the actually-installed package version, and a "~30+ files will break" claim that didn't hold up against tracing what those call sites actually receive. The Claude side checked a comparable claim against one real caller before asserting it. Small sample (one round), but a genuine, reproducible pattern worth watching for: **the free-tier model here tends toward confident, unverified claims more than the primary model does** — verify a delegate's code-review findings before trusting them at face value, same as you'd verify a handoff (see Step 4).
+
+### The session-creation hang (rounds 2→3, real production debugging)
+
+Round 3 failed 3 times in a row before succeeding — worth detailing since it's a real bug this skill's Step 3 now works around. `opencode run` can hang indefinitely *before it ever creates a session*: no file read, no model call, nothing written, and no error — the internal `opencode.log` shows the process getting stuck between its `init` event and the session's `created id=...` event, which fires within ~4s on every successful run and never fires at all when this happens. A wide isolation sweep — task size (1/3/6 files), `--model`/`--variant` present vs. absent, a cold-started process vs. one running right after a live session, 13 rapid-fire attempts back to back — reproduced normal (~3-4s) session creation *every single time* and never reproduced the hang on demand. One occurrence traced to a stale git lock file under opencode's own internal snapshot directory (deleting it unblocked that one dispatch immediately) — but a later dispatch hung identically with no lock present, so that's a contributing factor at most, not the root cause. Current best explanation: transient, external flakiness on the free-tier backend's session-creation step, outside anything this skill's config controls.
+
+The practical fix, since it doesn't require knowing the root cause: **detect, don't blind-wait**. A successful dispatch always shows up in `opencode session list` within a few seconds, so Step 3 now polls for ~10-12s and aborts+retries immediately instead of waiting out a 10-15 minute timeout to learn the same thing. Applied to the same task that had just failed 3 times: success in 178s, no config change at all.
 
 ## CLI reference
 
