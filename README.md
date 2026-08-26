@@ -60,6 +60,71 @@ node scripts/summarize-log.mjs
 
 One data point from the source project, reported with its actual caveat: switching a comparable dispatch from `--variant high` to `--variant low` cut wall time from ~10-15min to ~5-6min with no observed quality loss — noted there as *indicative, not proven* (small sample). Worth watching for in your own `summarize-log.mjs` output rather than assuming it'll hold.
 
+## CLI reference
+
+### scripts/cleanup-run.mjs
+
+Deletes a per-dispatch run directory after the handoff has been acted on.
+
+| Flag | Required | Default | Meaning |
+|---|---|---|---|
+| `--dir` | Yes | — | Path to the run directory to delete; must be inside the current working directory and not the cwd itself |
+| `--keep-log` | No | `false` | If set, copies any `*.log` files found under `--dir` to a sibling `<dir>.kept-logs/` directory before deleting |
+
+### scripts/log-dispatch.mjs
+
+Appends one JSON-Lines record per dispatch to `metrics/dispatch-log.jsonl`.
+
+| Flag | Required | Default | Meaning |
+|---|---|---|---|
+| `--task-slug` | Yes | — | Short slug identifying the task |
+| `--classification` | Yes | — | Task classification; must be one of `mechanical`, `investigative`, `rewrite`, `judgment-not-delegated` |
+| `--model` | Yes | — | Model id used for the dispatch |
+| `--variant` | Yes | — | Model variant used |
+| `--wall-seconds` | Yes | — | Wall-clock duration in seconds |
+| `--outcome` | Yes | — | Dispatch outcome; must be one of `ok`, `partial`, `failed`, `fallback_no_retry` |
+| `--verified` | Yes | — | Whether the handoff was verified (`true`/`false`) |
+| `--project` | No | basename of `process.cwd()` | Project name for the log record |
+| `--tokens-in` | No | `0` | Input tokens consumed |
+| `--tokens-out` | No | `0` | Output tokens consumed |
+| `--tokens-cache-read` | No | `0` | Cache-read tokens consumed |
+| `--cost-usd` | No | `0` | Cost in USD |
+| `--notes` | No | `""` | Free-form notes |
+
+### scripts/render-agent-config.mjs
+
+Renders `templates/agent-config.template.json` + `templates/worker-prompt.template.md` into a concrete `OPENCODE_CONFIG` JSON for a single dispatch.
+
+| Flag | Required | Default | Meaning |
+|---|---|---|---|
+| `--allow` | Yes | — | Comma-separated list of globs the delegate may write to; dot-prefixed segments are rejected |
+| `--agent-name` | No | `delegate-worker` | Agent name written into the rendered config |
+| `--handoff-dir` | No | Inferred from last `--allow` entry if it ends with `/` or `/**` | Directory where `handoff.md` will be written; required if the last `--allow` entry is not directory-like |
+| `--handoff-requires-orphans` | No | `false` | If set, handoff must list orphans; otherwise orphans field defaults to `"none" unless genuinely applicable` |
+| `--description` | No | `Delegated worker for one opencode-delegate dispatch — permission-locked, no shell/git.` | Agent description written into the rendered config |
+| `--task-type-hint` | No | `""` | Optional hint substituted into the worker prompt |
+| `--out` | No | `opencode-delegate-run/<agent-name>-config.json` under `process.cwd()` | Output path for the rendered config JSON |
+
+### scripts/select-model.mjs
+
+Queries `opencode models <provider> --verbose` and selects the best free, non-Claude candidate.
+
+| Flag | Required | Default | Meaning |
+|---|---|---|---|
+| `--provider` | No | `opencode` | Provider passed to `opencode models <provider> --verbose` |
+| `--require-reasoning` | No | `false` | If set, only models with `capabilities.reasoning === true` are considered |
+| `--exclude-pattern` | No | `^opencode/claude-` | Regex; matching model ids are excluded to avoid burning primary-model quota |
+| `--variant` | No | `low` | Preferred variant; if the top candidate lacks it, `default` is used |
+
+### scripts/summarize-log.mjs
+
+Reads `metrics/dispatch-log.jsonl` and prints a Markdown summary.
+
+| Flag | Required | Default | Meaning |
+|---|---|---|---|
+| `--days` | No | — | If set, only records with `ts` within the last N days are included |
+| `--project` | No | — | If set, only records with matching `project` are included |
+
 ## Design notes / non-negotiables
 
 - **Never delegate through a Claude/Anthropic model alias.** The whole point is to avoid spending the primary model's own quota; routing through it via opencode defeats that. `select-model.mjs` excludes `^opencode/claude-` by default — don't turn that off casually.

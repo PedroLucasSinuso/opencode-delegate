@@ -9,7 +9,7 @@
 //               (a sibling of --dir, so it survives the rmSync below) before deleting.
 
 import { rmSync, existsSync, readdirSync, statSync, copyFileSync, mkdirSync } from 'node:fs';
-import { resolve, join, basename, sep } from 'node:path';
+import { resolve, join, basename, relative, isAbsolute } from 'node:path';
 
 function parseArgs(argv) {
   const out = {};
@@ -53,8 +53,9 @@ const target = resolve(String(args.dir));
 // Safety: only ever delete something clearly inside the current project, never
 // the project root itself or anything above/outside it.
 if (target === cwd) fail(`refusing to delete the current working directory itself (${cwd}).`);
-if (!target.startsWith(cwd + sep) && target !== cwd) {
-  fail(`refusing to delete "${target}" — it's outside the current working directory (${cwd}). Pass a path inside your project.`);
+const rel = relative(cwd, target);
+if (rel.startsWith("..") || isAbsolute(rel)) {
+  fail(`refusing to delete "${target}" - it is outside the current working directory (${cwd}). Pass a path inside your project.`);
 }
 
 if (!existsSync(target)) {
