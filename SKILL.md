@@ -49,11 +49,12 @@ node scripts/render-agent-config.mjs --allow "<glob1,glob2,...>" [--agent-name d
 
 ```bash
 OPENCODE_CONFIG=<path from step 2> \
-timeout 900 opencode run --auto --agent <agent-name> --title "<prefix>-<task-slug>" \
+timeout 900 opencode run --auto --agent <agent-name> --model "<model from step 1>" --variant "<variant from step 1>" --title "<prefix>-<task-slug>" \
   "<fully-resolved task message>" \
   > <run-dir>/<task-slug>.log 2>&1
 ```
 
+- **Pass `--model`/`--variant` explicitly, using the exact values `select-model.mjs` (Step 1) printed.** Fixed a real bug: Step 1 picks a model, but nothing in the rendered agent config (Step 2) or an earlier version of this dispatch command actually applied it — `opencode run --agent <name>` silently fell back to opencode's own default model, ignoring the selection entirely. Confirmed in production: `select-model.mjs` picked `muse-spark-1.2-contributor-free`, the dispatch ran as `big-pickle` instead. `-m`/`--model` and `--variant` are real `opencode run` flags (`opencode run --help`) — always pass them on the command line, don't rely on the agent config to carry the model.
 - **The task message must have every placeholder/path already resolved by you.** Never let the delegate derive a filename, module name, or path on its own — that's a documented source of drift.
 - **The delegate's system prompt (from `templates/worker-prompt.template.md`, filled by Step 2) must end with writing a handoff file** — see Step 4.
 - **`--title`** so a human can find and watch the live session (`opencode session list`, then `opencode attach`/`-s`) — don't skip it.
